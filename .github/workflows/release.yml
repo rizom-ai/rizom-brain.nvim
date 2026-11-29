@@ -1,0 +1,141 @@
+name: Release
+
+# Publishes Rizom Brain for Neovim from its source in rizom-ai/brains
+# (packages/neovim-plugin): lua/, plugin/, doc/, the README and the license at
+# this repository's root, and a release tagged v<version> from release.json.
+# Plugin managers install from the root and the tags. It runs only when
+# started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test and list what would be published, without publishing"
+        type: boolean
+        default: true
+      ref:
+        description: "The branch, tag or commit of rizom-ai/brains to publish"
+        type: string
+        default: main
+
+permissions: {}
+
+env:
+  NVIM_VERSION: v0.11.4
+  # The archive as first downloaded: the release publishes no checksums.
+  NVIM_SHA256: a74740047e73b2b380d63a474282814063d10650cd6cc95efa16d1713c7e616c
+
+jobs:
+  # Installs and tests with no write access to anything: what a dependency
+  # runs here cannot reach the release.
+  build:
+    name: Test and assemble
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v5
+        with:
+          repository: rizom-ai/brains
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Neovim
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/nvim.tar.gz" \
+            "https://github.com/neovim/neovim/releases/download/$NVIM_VERSION/nvim-linux-x86_64.tar.gz"
+          echo "$NVIM_SHA256  $RUNNER_TEMP/nvim.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Test and assemble the plugin
+        working-directory: packages/neovim-plugin
+        env:
+          CI: "true"
+        run: |
+          bun run test
+          bun scripts/public-repo.ts dist/public-repo
+
+      - name: Read the version
+        id: version
+        working-directory: packages/neovim-plugin
+        run: |
+          echo "version=$(bun -e 'console.log((await Bun.file("release.json").json()).version)')" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: List what would be published
+        working-directory: packages/neovim-plugin/dist
+        run: |
+          echo "Version v${{ steps.version.outputs.version }} from rizom-ai/brains@${{ steps.version.outputs.commit }}"
+          find public-repo -type f | sort
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: packages/neovim-plugin/dist/public-repo/
+          if-no-files-found: error
+
+  # Publishes the files the build assembled, and runs nothing else.
+  publish:
+    name: Publish
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.build.outputs.version }}
+      SOURCE_COMMIT: ${{ needs.build.outputs.commit }}
+    steps:
+      - name: Refuse a version that is already released
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$TAG is already released. Raise the version in packages/neovim-plugin/release.json in rizom-ai/brains." >&2
+            exit 1
+          fi
+
+      - name: Check out this repository
+        uses: actions/checkout@v5
+
+      - name: Fetch the assembled files
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin
+          path: built
+
+      # Replaced whole, so a file removed in rizom-ai/brains is removed here.
+      - name: Update the plugin's files
+        run: |
+          rm -rf lua plugin doc
+          cp -R built/lua built/plugin built/doc .
+          cp built/README.md built/LICENSE .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A lua plugin doc README.md LICENSE
+          if ! git diff --cached --quiet; then
+            git commit -m "Rizom Brain for Neovim $TAG"
+            git push
+          fi
+
+      - name: Tag and release it
+        run: |
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" \
+            --title "$TAG" \
+            --notes "Rizom Brain for Neovim $TAG. Published from https://github.com/rizom-ai/brains/tree/${SOURCE_COMMIT}/packages/neovim-plugin."
