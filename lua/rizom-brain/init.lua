@@ -15,12 +15,17 @@ local defaults = {
   cmd = { "brain" },
   -- Start following a folder when a file in it is opened.
   autostart = true,
+  -- Links in a note: completion after [[, gf on a link, backlinks.
+  links = true,
 }
 
 local config = vim.deepcopy(defaults)
 
 -- The folders kept in step, in the order set, each with its run.
 local vaults = {}
+
+-- Whether the nvim-cmp source for links is registered, once.
+local cmp_registered = false
 
 local function notify(text, level, vault)
   local title = (vault and #vaults > 1) and ("Brain " .. vault.name) or "Brain"
@@ -347,6 +352,11 @@ local handlers = {
     end)
   end,
   report = function(vault, event)
+    -- Files came, went or moved: links read the folder again.
+    local links = package.loaded["rizom-brain.links"]
+    if links then
+      links.invalidate(vault.folder)
+    end
     for _, move in ipairs(event.moved or {}) do
       follow_move(vault, move)
     end
@@ -413,7 +423,7 @@ local handlers = {
     -- A request refused by a brain vault from before it could take it:
     -- answered with that, not told as a refusal.
     local ok, refused = pcall(vim.json.decode, event.line)
-    local requests = { related = true, question = true, approval = true, publish = true }
+    local requests = { related = true, question = true, approval = true, publish = true, shapes = true, template = true, search = true }
     if ok and type(refused) == "table" and requests[refused.type] and vault.waiting[refused.id] then
       local answer = vault.waiting[refused.id]
       vault.waiting[refused.id] = nil
@@ -436,6 +446,9 @@ end
 handlers.related = answered
 handlers.reply = answered
 handlers.published = answered
+handlers.shapes = answered
+handlers.template = answered
+handlers.found = answered
 
 --- Send a request answered by its id; `on_answer` gets the answer, or
 --- { status = "stopped" } when the run ends first.
@@ -957,6 +970,88 @@ function M.publish()
   end)
 end
 
+-- Why the brain's types or a template could not be had.
+local shapes_why = {
+  ["old-brain"] = "Your brain is from before it could tell its types.",
+  offline = "Your brain is away.",
+  unavailable = "Your brain could not be asked just now.",
+  ["signed-out"] = "Your brain did not take the app password: :Brain connect.",
+  stopped = "Brain stopped before your brain answered.",
+  ["old-cli"] = "Your brain command is too old to ask this: update it with bun add -g @rizom/brain.",
+}
+
+--- A request to a folder's brain vault, which must be running there.
+local function running_request(folder, command, callback, on_answer)
+  local vault = vault_named(folder)
+  if not vault or not vault.job then
+    callback(nil, "Brain is not running here: :Brain start first.")
+    return
+  end
+  request(vault, command, on_answer)
+end
+
+--- The types a new entry can be made of in a folder: callback(types) or
+--- callback(nil, why).
+function M.shapes(callback, folder)
+  running_request(folder, { type = "shapes" }, callback, function(event)
+    if event.status == "ok" then
+      callback(event.types or {})
+    else
+      callback(nil, shapes_why[event.status] or ("Your brain answered " .. tostring(event.status) .. "."))
+    end
+  end)
+end
+
+-- How many entries a search asks for.
+local SEARCH_LIMIT = 20
+
+-- Why a search could not be asked: as for shapes, but an old brain is too old to search.
+local search_why = vim.tbl_extend("force", shapes_why, { ["old-brain"] = "Your brain is from before it could be searched." })
+
+--- Search a folder's brain, by meaning where it keeps an index, else by
+--- words: callback({ entries = { { title, entityType, path, score, excerpt,
+--- file } } }) with `file` set when the folder holds the entry; or
+--- callback(nil, why).
+function M.search(query, callback, folder)
+  running_request(folder, { type = "search", query = query, limit = SEARCH_LIMIT }, callback, function(event)
+    if event.status ~= "ok" then
+      callback(nil, search_why[event.status] or ("Your brain answered " .. tostring(event.status) .. "."))
+      return
+    end
+    local vault = vault_named(folder)
+    callback({
+      entries = vim.tbl_map(function(entry)
+        return {
+          title = entry.title,
+          entityType = entry.entityType,
+          path = entry.path,
+          score = entry.score,
+          excerpt = entry.excerpt,
+          file = entry.inVault and vault and (vault.folder .. "/" .. entry.path) or nil,
+        }
+      end, event.entries or {}),
+    })
+  end)
+end
+
+--- A new entry's text from its type's template and the id the brain makes
+--- of its title: callback({ content, id }) or callback(nil, why). The date
+--- is the day as this computer sees it.
+function M.template(input, callback, folder)
+  local command = { type = "template", entityType = input.entityType, title = input.title, date = os.date("%Y-%m-%d") }
+  running_request(folder, command, callback, function(event)
+    if event.status == "ok" then
+      callback({ content = event.content, id = event.entryId })
+    elseif event.status == "unknown-type" then
+      callback(nil, "Your brain has no type " .. input.entityType .. ".")
+    elseif event.status == "singleton" then
+      callback(nil, "Your brain keeps one " .. input.entityType .. "; edit it rather than make another.")
+    else
+      callback(nil, shapes_why[event.status] or ("Your brain answered " .. tostring(event.status) .. "."))
+    end
+  end)
+end
+
 --- A file made in a folder outside the editor's buffers: sent up now, not
 --- after the pause for typing.
 function M.saved(folder, path)
@@ -1160,6 +1255,11 @@ function M.setup(options)
       if not vault then
         return
       end
+      -- A note made or retitled here: links read the folder again.
+      local links = package.loaded["rizom-brain.links"]
+      if links then
+        links.invalidate(vault.folder)
+      end
       -- Not unsaved any more first, so the save is not taken for typing.
       tell_unsaved(vault)
       send(vault, { type = "saved", path = path })
@@ -1175,6 +1275,22 @@ function M.setup(options)
       end)
     end,
   })
+  if config.links then
+    -- Links in a note: completion after [[, gf on a link.
+    vim.api.nvim_create_autocmd({ "BufEnter", "BufReadPost", "BufNewFile" }, {
+      group = group,
+      callback = function(args)
+        if args.file:sub(-3) == ".md" and vault_of(args.file) then
+          require("rizom-brain.links").attach(args.buf)
+        end
+      end,
+    })
+    local has_cmp, cmp = pcall(require, "cmp")
+    if has_cmp and not cmp_registered then
+      cmp.register_source("rizom_brain", require("rizom-brain.cmp").new())
+      cmp_registered = true
+    end
+  end
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
     callback = stop_all,
