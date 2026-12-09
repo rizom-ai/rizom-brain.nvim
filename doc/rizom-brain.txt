@@ -31,6 +31,8 @@ for each folder. A folder syncs with one brain.
       },
       cmd = { "brain" },  -- how `brain` is started
       autostart = true,   -- start a folder when a file in it is opened
+      -- the related pane; other_brains: ask connected brains too (off)
+      related = { other_brains = false },
     })
 <
 A folder inside another, or set twice, is refused. Run |:Brain| connect in a
@@ -111,7 +113,10 @@ The pickers are built on `require("rizom-brain").vaults()`,
 :Brain new              Start a new conversation.
 
 In the pane, <CR> on a source the folder holds opens it, and a asks the next
-question in the same conversation. While the brain answers, nothing new is
+question in the same conversation. A source from another brain shows its
+address, @yeehaa.io/post/x: <CR> on it opens it as gf opens a link to it, and
+i inserts it as a link, [[@yeehaa.io/post/x|Title]], at the cursor in the
+note beside the pane. While the brain answers, nothing new is
 taken: wait for its answer. It needs a brain with chat turned on, and
 a `brain` command recent enough to ask.
 
@@ -149,6 +154,20 @@ gf                      On a link, open the entry's file; off one, Neovim's gf.
 :Telescope rizom_brain backlinks
                         The same, picked with a preview.
 
+A link to an entry of a brain yours is connected with names that brain first:
+[[@yeehaa.io/post/x|words]].
+
+[[@ {typing}            Completion offers the brains yours is connected with;
+                        after one and its /, that brain's entries for the
+                        words typed (two or more), searched once you pause.
+                        Picking one writes the link with its title.
+gf                      On such a link, open the entry's copy in the folder,
+                        read-only, when your brain keeps one; else its page
+                        in the browser; else, for an entry that brain shares
+                        with yours, its text, read-only, in a buffer named
+                        brain://@brain/type/id. Or say that its brain does
+                        not answer or shows no such entry.
+
 `links = false` in the setup leaves links alone.
 
 ==============================================================================
@@ -168,13 +187,32 @@ gf                      On a link, open the entry's file; off one, Neovim's gf.
                         you from note to note and asks again when you save;
                         <CR> on an entry the folder holds opens it.
 
+                                              *rizom-brain-related-other-brains*
+With `related = { other_brains = true }` in setup, the pane also asks the
+brains yours is connected with what they hold near the note, and lists it
+under "Other brains", each entry marked with its brain. <CR> on one opens it
+by its address, as |gf| opens a link to it. It is off unless turned on. When
+on, it asks only after 2 s on a note, and once until the note is saved; what
+leaves your brain is the note's title and its opening, never the whole note.
+A brain that is busy or does not answer is named, and not asked again for
+now.
+
 ==============================================================================
 12. SEARCH                                                 *rizom-brain-search*
 
 :Brain search {query}   Search the brain, by meaning where it keeps an index of
                         it, else by words. What the folder holds goes to the
                         quickfix list; the rest is counted.
+:Brain search! {query}  The same, and the brains yours is connected with too.
+                        Their entries follow yours in the quickfix list, each
+                        marked with its brain: "@yeehaa.io  Title". <CR> on one
+                        opens its page in the browser, or says it has none. A
+                        brain that did not answer in time, or is busy, is
+                        named in a notice. Only the words you typed leave
+                        your brain.
 :Telescope rizom_brain search
                         The same, picked with a preview.
+:Telescope rizom_brain search across=true
+                        Across brains, picked with a preview.
 
  vim:tw=78:ts=8:ft=help:norl:

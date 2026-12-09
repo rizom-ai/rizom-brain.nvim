@@ -17,6 +17,10 @@ local defaults = {
   autostart = true,
   -- Links in a note: completion after [[, gf on a link, backlinks.
   links = true,
+  -- The related pane. With other_brains on, it also asks the brains yours is
+  -- connected with what they hold near the note you are in: after 2 s on
+  -- the note, with its title and opening only, kept until you save it.
+  related = { other_brains = false },
 }
 
 local config = vim.deepcopy(defaults)
@@ -423,7 +427,7 @@ local handlers = {
     -- A request refused by a brain vault from before it could take it:
     -- answered with that, not told as a refusal.
     local ok, refused = pcall(vim.json.decode, event.line)
-    local requests = { related = true, question = true, approval = true, publish = true, shapes = true, template = true, search = true }
+    local requests = { related = true, question = true, approval = true, publish = true, shapes = true, template = true, search = true, brains = true, resolve = true }
     if ok and type(refused) == "table" and requests[refused.type] and vault.waiting[refused.id] then
       local answer = vault.waiting[refused.id]
       vault.waiting[refused.id] = nil
@@ -449,6 +453,8 @@ handlers.published = answered
 handlers.shapes = answered
 handlers.template = answered
 handlers.found = answered
+handlers.brains = answered
+handlers.resolved = answered
 
 --- Send a request answered by its id; `on_answer` gets the answer, or
 --- { status = "stopped" } when the run ends first.
@@ -758,8 +764,12 @@ local related_why = {
 --- Ask the brain what it relates to the note here, nearest first. The
 --- callback gets { vault = { name, folder }, entries = { { title,
 --- entityType, path, distance, file } } }, `file` set when the folder holds
---- the entry; or nil and why not.
-function M.related(callback)
+--- the entry; or nil and why not. With `opts.brains` (`all`, or a comma list
+--- of domains), the brain also asks the brains it is connected with, with
+--- the note's title and opening, and the answer holds `others` ({ { brain,
+--- address, title, url } }), `not_answering` and `busy`; `others` is nil
+--- from a brain from before it could ask them.
+function M.related(callback, opts)
   local vault, path = vault_of(vim.api.nvim_buf_get_name(0))
   if not vault then
     callback(nil, "Open a note in one of the folders first.")
@@ -769,8 +779,9 @@ function M.related(callback)
     callback(nil, "Brain is not running here: :Brain start first.")
     return
   end
-  request(vault, { type = "related", path = path, limit = RELATED_LIMIT }, function(event)
-    if event.status ~= "ok" then
+  local brains = opts and opts.brains
+  request(vault, { type = "related", path = path, limit = RELATED_LIMIT, brains = brains }, function(event)
+    if event.status ~= "ok" and not (brains and event.status == "no-index") then
       callback(nil, related_why[event.status] or ("Your brain answered " .. tostring(event.status) .. "."))
       return
     end
@@ -783,8 +794,29 @@ function M.related(callback)
         file = entry.inVault and (vault.folder .. "/" .. entry.path) or nil,
       }
     end, event.entries or {})
-    callback({ vault = { name = vault.name, folder = vault.folder }, entries = entries })
+    local others = event.others
+      and vim
+        .iter(event.others)
+        :map(function(other)
+          return vim.tbl_map(function(entry)
+            return { brain = other.brain, address = entry.address, title = entry.title, url = entry.url }
+          end, other.results or {})
+        end)
+        :flatten()
+        :totable()
+    callback({
+      vault = { name = vault.name, folder = vault.folder },
+      entries = entries,
+      others = others,
+      not_answering = event.notAnswering or {},
+      busy = event.busy or {},
+    })
   end)
+end
+
+--- Whether the related pane asks the brains yours is connected with too.
+function M.related_asks_other_brains()
+  return type(config.related) == "table" and config.related.other_brains == true
 end
 
 -- Why the brain could not be asked, by what came back.
@@ -843,8 +875,9 @@ end
 
 --- Ask the brain of a folder a question: { question, conversation?, path? }.
 --- The callback gets the turn { conversation, text, sources = { { title,
---- path, url, excerpt, file } }, confirmations = { { id, summary, preview } } },
---- `file` set when the folder holds the source; or nil and why not. The
+--- path, url, address, excerpt, file } }, confirmations = { { id, summary,
+--- preview } } }, `file` set when the folder holds the source and `address`
+--- when it is another brain's entry; or nil and why not. The
 --- folder is the current buffer's unless named.
 function M.ask(input, callback, folder)
   ask_request({
@@ -1011,9 +1044,16 @@ local search_why = vim.tbl_extend("force", shapes_why, { ["old-brain"] = "Your b
 --- Search a folder's brain, by meaning where it keeps an index, else by
 --- words: callback({ entries = { { title, entityType, path, score, excerpt,
 --- file } } }) with `file` set when the folder holds the entry; or
---- callback(nil, why).
-function M.search(query, callback, folder)
-  running_request(folder, { type = "search", query = query, limit = SEARCH_LIMIT }, callback, function(event)
+--- callback(nil, why). With `opts.across`, the brains it is connected with
+--- too: the answer also holds `others` ({ { brain, address, title, excerpt,
+--- url, score } }, each brain's in its order), and `not_answering` and `busy`,
+--- the brains that did not answer in time and those past their limits.
+--- `opts.brains` names the brains to search instead, by a comma list of
+--- domains.
+function M.search(query, callback, folder, opts)
+  local across = opts and opts.across
+  local command = { type = "search", query = query, limit = SEARCH_LIMIT, brains = opts and opts.brains or (across and "all" or nil) }
+  running_request(folder, command, callback, function(event)
     if event.status ~= "ok" then
       callback(nil, search_why[event.status] or ("Your brain answered " .. tostring(event.status) .. "."))
       return
@@ -1030,7 +1070,68 @@ function M.search(query, callback, folder)
           file = entry.inVault and vault and (vault.folder .. "/" .. entry.path) or nil,
         }
       end, event.entries or {}),
+      others = vim.iter(event.others or {})
+        :map(function(other)
+          return vim.tbl_map(function(entry)
+            return {
+              brain = other.brain,
+              address = entry.address,
+              title = entry.title,
+              excerpt = entry.excerpt,
+              url = entry.url,
+              score = entry.score,
+            }
+          end, other.results or {})
+        end)
+        :flatten()
+        :totable(),
+      not_answering = event.notAnswering or {},
+      busy = event.busy or {},
     })
+  end)
+end
+
+-- Why the brains a note may link to could not be read: as for shapes, but an
+-- old brain is too old to link to others.
+local link_why = vim.tbl_extend("force", shapes_why, {
+  ["old-brain"] = "Your brain is from before it could link to other brains.",
+})
+
+--- The brains a note in a folder may link to, the ones its brain is
+--- connected with: callback({ { domain, name } }) or callback(nil, why).
+function M.brains(callback, folder)
+  running_request(folder, { type = "brains" }, callback, function(event)
+    if event.status == "ok" then
+      callback(event.brains or {})
+    else
+      callback(nil, link_why[event.status] or ("Your brain answered " .. tostring(event.status) .. "."))
+    end
+  end)
+end
+
+--- Where the entry another brain's address (@brain/type/id) names is:
+--- callback({ title, url, stale }) with `stale` when that brain did not
+--- answer and the page is the one it last gave; callback({ title, path })
+--- for a copy the brain holds, its file in the folder; callback({ title,
+--- text }) for an entry that brain shares with this one, its text to read;
+--- or callback(nil, why).
+function M.resolve(address, callback, folder)
+  local other = address:match("^@([^/]+)") or address
+  -- This editor shows a copy held there and a shared entry's text.
+  running_request(folder, { type = "resolve", address = address, readable = true }, callback, function(event)
+    if event.status == "found" then
+      callback({ title = event.title, url = event.url, stale = event.stale == true })
+    elseif event.status == "copy" then
+      callback({ title = event.title, path = event.path })
+    elseif event.status == "shared" then
+      callback({ title = event.title, text = event.text })
+    elseif event.status == "not-found" then
+      callback(nil, "@" .. other .. " shows no such entry as " .. address .. ", or not to you.")
+    elseif event.status == "not-answering" then
+      callback(nil, "@" .. other .. " does not answer: " .. address .. " cannot be opened now.")
+    else
+      callback(nil, link_why[event.status] or ("Your brain answered " .. tostring(event.status) .. "."))
+    end
   end)
 end
 
@@ -1291,6 +1392,18 @@ function M.setup(options)
       cmp_registered = true
     end
   end
+  -- Another brain's entries, at their addresses: read as their owners wrote
+  -- them, never edited here, since the next sync puts them back.
+  vim.api.nvim_create_autocmd({ "BufReadPost", "BufEnter" }, {
+    group = group,
+    callback = function(args)
+      local vault, path = vault_of(args.file)
+      if vault and path and path:sub(1, 1) == "@" then
+        vim.bo[args.buf].readonly = true
+        vim.bo[args.buf].modifiable = false
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
     callback = stop_all,
