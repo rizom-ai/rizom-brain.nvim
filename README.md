@@ -37,7 +37,8 @@ Then, in a file of each folder, run `:Brain connect`. Your brain opens in the br
 - `:w` sends the file up at once. A file with unsaved changes is left alone: a change from your brain to it waits.
 - A file your brain changed is read again in its buffer when the buffer holds no changes of its own. A file your brain moved takes its buffer along.
 - A note renamed in the folder is renamed in your brain, which keeps the entry.
-- A note deleted in the folder is deleted in your brain. Files that went missing while nothing ran, and more than five at once, wait for your yes.
+- A note deleted in the folder is deleted in your brain. Deleting more than five files at once, or deleting files while sync was off, requires confirmation. The prompt offers No first. Run `:Brain stop` then `:Brain start` to review declined deletions again.
+- If `brain` is missing or too old, Neovim explains how to update it. If `brain vault` fails, Neovim shows its exit code and recent errors. After three failed starts in a row, run `:Brain start` to try again.
 - When a note changed in both places, your brain's version goes into the file and yours into `Conflicts/`. `:Brain conflicts` shows them side by side in a tab, yours on the left; `:Brain keep mine` or `:Brain keep brain` settles it.
 - `:Brain status`, `:Brain sync`, `:Brain stop`, `:Brain start` act on the folder of the file you are in; outside the folders they ask which, and `:Brain status` lists them all. For the statusline: `require("rizom-brain").status()`, which names the folder when there are several, as in "Brain team: in step". `:help rizom-brain` has the rest.
 - `:Brain create [type]` makes a new entry from your brain's template for its type, titled as you say, and opens it.
@@ -46,6 +47,7 @@ Then, in a file of each folder, run `:Brain connect`. Your brain opens in the br
 - `:Brain capture <text>`, or on a visual selection, sends a thought to your brain as a note at the top of the folder, titled by its first line. A web address alone is saved as a link, after your yes in the Ask pane.
 - `:Brain publish` in a post, deck or project asks your brain to publish it now, after one yes. Your brain decides whether it is ready and says why not.
 - `:Brain related` keeps a pane beside your note with what your brain relates to it, following you from note to note.
+- `:'<,'>Brain comment` on a visual selection opens a thread of comments on the words selected, for everyone who can read the note. `:Brain comments` lists the note's threads beside it and highlights their passages; there, `<CR>` goes to a passage, `r` replies, `x` resolves or reopens, `a` attaches a thread whose words are gone to the words last selected, and `D` removes it. It needs a brain recent enough to keep comments.
 - `:Brain search <query>` searches your brain by meaning, into the quickfix list; `:Telescope rizom_brain search` picks from it.
 - With telescope.nvim and `require("telescope").load_extension("rizom_brain")`: `:Telescope rizom_brain brains` picks a brain, to open its notes or start, stop, sync or connect it; `notes` and `grep` search the notes of every folder; `related` lists what your brain holds nearest to the open note, with a preview. `related` needs a brain that indexes by meaning and a `brain` command recent enough to ask.
 
